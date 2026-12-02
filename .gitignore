@@ -1,0 +1,11 @@
+node_modules/
+.env
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+dist/
+build/
+venv/
+db.sqlite3
+media/

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alerts | GuardedBerm</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+  <nav class="navbar navbar-expand-lg navbar-dark navbar-custom px-3 px-lg-4 py-3">
+    <a class="navbar-brand fw-bold d-flex align-items-center gap-2" href="/dashboard/"><img src="/static/image_1.png"
+        width="32" height="32" alt="">Guarded<span>Berm</span></a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"><span
+        class="navbar-toggler-icon"></span></button>
+    <div class="collapse navbar-collapse" id="mainNav">
+      <ul class="navbar-nav ms-auto gap-lg-2 align-items-lg-center">
+        <li><a class="nav-link" href="/dashboard/">Dashboard</a></li>
+        <li><a class="nav-link" href="/saferoute/">Safe Route</a></li>
+        <li><a class="nav-link" href="/report/">Report Hazard</a></li>
+        <li><a class="nav-link" href="/feed/">Hazard Feed</a></li>
+        <li><a class="nav-link active" href="/alerts/">Alerts</a></li>
+        <li><a class="nav-link" href="/profile/">Profile</a></li>
+        <li><a class="nav-link logout-btn" href="#">Sign Out</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <main class="container page-shell" style="max-width:900px">
+    <div class="page-header mb-4">
+      <p class="card-kicker mb-1">Proximity intelligence</p>
+      <h1 class="h2 fw-bold mb-0">Your alerts</h1>
+    </div>
+
+    <div
+      class="alert-banner p-4 mb-4 d-flex flex-column flex-sm-row justify-content-between gap-3 align-items-sm-center">
+      <div>
+        <h2 class="h6 text-accent fw-bold mb-1">5 KM GEOFENCE MONITORING ACTIVE</h2>
+        <p id="weather-summary" class="small text-white-50 mb-0">Loading live conditions...</p>
+      </div>
+      <span class="badge badge-risk-low px-3 py-2">LIVE</span>
+    </div>
+
+    <div class="card-sharp p-3 mb-4">
+      <div class="d-flex justify-content-between">
+        <strong>Current conditions</strong>
+        <span id="alert-weather-value" class="text-accent">Loading...</span>
+      </div>
+      <small id="alert-weather-details" class="text-muted">Temp · rain · wind</small>
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h2 class="h5 fw-bold mb-0">Notification history</h2>
+      <button id="refresh-alerts" class="btn btn-outline-navy btn-sm">Refresh live feeds</button>
+    </div>
+    <div id="alerts-list" class="d-grid gap-3"></div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="/static/app.js"></script>
+  <script>
+    (async function () {
+      const alertsList = document.getElementById('alerts-list');
+      const esc = GuardedBerm.escapeHtml;
+
+      await GuardedBerm.init();
+
+      function renderAlerts() {
+        const activeAlerts = GuardedBerm.getAlerts().filter(a => !a.dismissed);
+        alertsList.innerHTML = activeAlerts.length === 0
+          ? '<div class="card-sharp p-5 text-center text-muted">No active notifications.</div>'
+          : activeAlerts.map(a => `
+              <article class="card-sharp p-4 border-start border-4 ${a.severity === 'critical' ? 'border-danger' : 'border-warning'}">
+                <div class="d-flex justify-content-between gap-2">
+                  <span class="badge ${a.severity === 'critical' ? 'badge-risk-critical' : 'badge-risk-moderate'}">${esc(a.title)}</span>
+                  <button class="btn btn-sm btn-outline-secondary dismiss-btn" data-id="${esc(a.id)}">Dismiss</button>
+                </div>
+                <h3 class="h6 fw-bold mt-3">${esc(a.message)}</h3>
+                <small class="text-muted">${new Date(a.createdAt).toLocaleString()}</small>
+              </article>`).join('');
+      }
+
+      alertsList.addEventListener('click', async (e) => {
+        if (e.target.classList.contains('dismiss-btn')) {
+          try {
+            await GuardedBerm.dismissAlert(e.target.dataset.id);
+            renderAlerts();
+          } catch (err) {
+            GuardedBerm.showToast(err.message, 'danger');
+          }
+        }
+      });
+
+      async function loadLiveFeeds() {
+        await GuardedBerm.refreshAlerts();
+        const coords = GuardedBerm.getCoords();
+        try {
+          const weather = await GuardedBerm.fetchWeather(coords.lat, coords.lon);
+          const current = weather.current;
+          document.getElementById('alert-weather-value').textContent = `${current.temperature_2m}°C`;
+          document.getElementById('alert-weather-details').textContent = `Rain: ${current.precipitation} mm/h · Wind: ${current.wind_speed_10m} km/h`;
+          document.getElementById('weather-summary').textContent = `Live conditions at ${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`;
+          if (current.precipitation >= 5) {
+            await GuardedBerm.addAlert({ id: `weather-${new Date().toISOString().slice(0, 13)}`, severity: 'critical', title: 'CRITICAL WEATHER', message: `Heavy precipitation: ${current.precipitation} mm/h.` });
+          } else if (current.precipitation > 0) {
+            await GuardedBerm.addAlert({ id: `weather-${new Date().toISOString().slice(0, 13)}`, severity: 'moderate', title: 'WEATHER ADVISORY', message: `Rain detected: ${current.precipitation} mm/h.` });
+          }
+        } catch (e) {
+          document.getElementById('alert-weather-value').textContent = 'Unavailable';
+          document.getElementById('alert-weather-details').textContent = 'Network error';
+          document.getElementById('weather-summary').textContent = `Monitoring geofence around ${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`;
+        }
+
+        try {
+          const quakes = await GuardedBerm.fetchEarthquakes(coords.lat, coords.lon, 100);
+          for (const q of (quakes.features || [])) {
+            const [qLon, qLat] = q.geometry.coordinates;
+            const dist = GuardedBerm.haversineDistance(coords.lat, coords.lon, qLat, qLon);
+            if (dist <= 100) {
+              await GuardedBerm.addAlert({
+                id: `quake-${q.id}`,
+                severity: q.properties.mag >= 5 ? 'critical' : 'moderate',
+                title: 'SEISMIC ACTIVITY',
+                message: `M ${q.properties.mag.toFixed(1)} earthquake ${dist.toFixed(1)} km away: ${q.properties.place || 'Unknown location'}`
+              });
+            }
+          }
+        } catch (e) { console.warn('Seismic feed error', e); }
+
+        renderAlerts();
+      }
+
+      document.getElementById('refresh-alerts').addEventListener('click', loadLiveFeeds);
+      loadLiveFeeds();
+    })();
+  </script>
+</body>
+
+</html>
