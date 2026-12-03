@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 dist/
 build/
+venv/
+db.sqlite3
+media/
