@@ -2,11 +2,18 @@
   'use strict';
 
   const DEFAULT_COORDS = { lat: 33.7833, lon: 72.7167 };
+  const CACHE_TTL = 5 * 60 * 1000;
+  const pendingJsonRequests = new Map();
 
   let state = {
     initialized: false,
     user: null,
     coords: { ...DEFAULT_COORDS },
+    preferences: {
+      geofenceRadius: 5,
+      travelMode: 'Car',
+      secondaryLocation: null
+    },
     reports: [],
     alerts: []
   };
@@ -47,11 +54,128 @@
     return data;
   }
 
+  /* Local & Session Storage Helpers */
+  function getValue(key, fallback = null) {
+    try {
+      const value = localStorage.getItem(key);
+      return value === null ? fallback : value;
+    } catch (error) {
+      return fallback;
+    }
+  }
+
+  function setStorageValue(key, value) {
+    try {
+      localStorage.setItem(key, String(value));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function removeValue(key) {
+    try {
+      localStorage.removeItem(key);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function getStorage(key, fallback) {
+    try {
+      const item = getValue(key);
+      return item === null ? fallback : JSON.parse(item);
+    } catch (error) {
+      removeValue(key);
+      return fallback;
+    }
+  }
+
+  function setStorage(key, value) {
+    try {
+      return setStorageValue(key, JSON.stringify(value));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function getSessionStorage(key, fallback = null) {
+    try {
+      const value = sessionStorage.getItem(key);
+      return value === null ? fallback : JSON.parse(value);
+    } catch (error) {
+      try { sessionStorage.removeItem(key); } catch (e) { }
+      return fallback;
+    }
+  }
+
+  function setSessionStorage(key, value) {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /* DOM Helpers */
+  function setText(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.textContent = String(value);
+    return true;
+  }
+
+  function setValue(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.value = value;
+    return true;
+  }
+
+  function setHtml(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.innerHTML = value;
+    return true;
+  }
+
+  function setChecked(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.checked = Boolean(value);
+    return true;
+  }
+
+  function setSource(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.src = value;
+    return true;
+  }
+
+  function setClassName(id, value) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.className = value;
+    return true;
+  }
+
+  function toggleClass(id, className, enabled) {
+    const element = document.getElementById(id);
+    if (!element) return false;
+    element.classList.toggle(className, Boolean(enabled));
+    return true;
+  }
+
+  /* Django Backend State Initialization */
   async function init(force = false) {
     if (state.initialized && !force) return state;
     const data = await apiFetch('/api/init/');
     state.user = data.user || null;
     state.coords = data.coords || { ...DEFAULT_COORDS };
+    state.preferences = { ...state.preferences, ...(data.preferences || {}) };
     state.reports = data.reports || [];
     state.alerts = data.alerts || [];
     state.initialized = true;
@@ -74,37 +198,40 @@
     });
   }
 
+  /* Auth & Profile APIs */
   async function login(email, password) {
-    return apiFetch('/api/auth/login/', {
-      method: 'POST',
-      body: { email, password }
-    });
+    return apiFetch('/api/auth/login/', { method: 'POST', body: { email, password } });
   }
 
   async function register(payload) {
-    return apiFetch('/api/auth/register/', {
-      method: 'POST',
-      body: payload
-    });
+    return apiFetch('/api/auth/register/', { method: 'POST', body: payload });
   }
 
   function getUser() {
     return state.user;
   }
 
+  function getOwnerId() {
+    return state.user ? String(state.user.id) : '';
+  }
+
   async function updateProfile(payload) {
-    const data = await apiFetch('/api/profile/', {
-      method: 'POST',
-      body: payload
-    });
+    const data = await apiFetch('/api/profile/', { method: 'POST', body: payload });
     state.user = data.user;
     return data.user;
   }
 
+  async function changePassword(payload) {
+    return apiFetch('/api/profile/password/', { method: 'POST', body: payload });
+  }
+
+  /* Coordinates & Preferences APIs */
   function getCoords() {
+    const lat = Number(state.coords.lat);
+    const lon = Number(state.coords.lon);
     return {
-      lat: Number(state.coords.lat) || DEFAULT_COORDS.lat,
-      lon: Number(state.coords.lon) || DEFAULT_COORDS.lon
+      lat: Number.isFinite(lat) && lat >= -90 && lat <= 90 ? lat : DEFAULT_COORDS.lat,
+      lon: Number.isFinite(lon) && lon >= -180 && lon <= 180 ? lon : DEFAULT_COORDS.lon
     };
   }
 
@@ -116,17 +243,24 @@
     }
     state.coords = { lat: parsedLat, lon: parsedLon };
     if (persist) {
-      const data = await apiFetch('/api/coords/', {
-        method: 'POST',
-        body: { lat: parsedLat, lon: parsedLon }
-      });
+      const data = await apiFetch('/api/coords/', { method: 'POST', body: { lat: parsedLat, lon: parsedLon } });
       state.coords = data.coords;
     }
     return state.coords;
   }
 
+  function getPreferences() {
+    return state.preferences;
+  }
+
+  async function savePreferences(prefs) {
+    state.preferences = { ...state.preferences, ...prefs };
+    return apiFetch('/api/preferences/', { method: 'POST', body: prefs });
+  }
+
+  /* Hazard Reports APIs */
   function getReports() {
-    return state.reports;
+    return Array.isArray(state.reports) ? state.reports : [];
   }
 
   async function refreshReports() {
@@ -138,19 +272,18 @@
   async function createReport(data) {
     const formData = new FormData();
     formData.append('category', data.category);
+    formData.append('severity', data.severity || 'Moderate');
+    formData.append('roadStatus', data.roadStatus || 'Passable with Caution');
+    formData.append('impactTags', JSON.stringify(Array.isArray(data.impactTags) ? data.impactTags : []));
+    formData.append('locationName', data.locationName || '');
     formData.append('description', data.description);
     formData.append('lat', String(data.lat));
     formData.append('lon', String(data.lon));
     if (data.photoFile) {
       formData.append('photo', data.photoFile);
     }
-    const res = await apiFetch('/api/reports/', {
-      method: 'POST',
-      body: formData
-    });
-    if (res.report) {
-      state.reports.unshift(res.report);
-    }
+    const res = await apiFetch('/api/reports/', { method: 'POST', body: formData });
+    if (res.report) state.reports.unshift(res.report);
     return res.report;
   }
 
@@ -168,8 +301,9 @@
     state.reports = state.reports.filter(r => String(r.id) !== String(id));
   }
 
+  /* Alerts APIs */
   function getAlerts() {
-    return state.alerts;
+    return Array.isArray(state.alerts) ? state.alerts : [];
   }
 
   async function refreshAlerts() {
@@ -179,10 +313,7 @@
   }
 
   async function addAlert(alert) {
-    const res = await apiFetch('/api/alerts/', {
-      method: 'POST',
-      body: alert
-    });
+    const res = await apiFetch('/api/alerts/', { method: 'POST', body: alert });
     if (res.alert && !state.alerts.some(a => a.id === res.alert.id)) {
       state.alerts.unshift(res.alert);
     }
@@ -191,9 +322,10 @@
 
   async function dismissAlert(id) {
     await apiFetch(`/api/alerts/${encodeURIComponent(id)}/dismiss/`, { method: 'POST' });
-    state.alerts = state.alerts.filter(a => String(a.id) !== String(id));
+    state.alerts = state.alerts.map(a => String(a.id) === String(id) ? { ...a, dismissed: true } : a);
   }
 
+  /* Geospatial & Risk Logic */
   function haversineDistance(lat1, lon1, lat2, lon2) {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -219,38 +351,98 @@
     return String(str).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
   }
 
-  async function fetchWeather(lat, lon) {
-    const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,precipitation,rain,wind_speed_10m`);
-    if (!res.ok) throw new Error('Weather fetch failed');
-    return res.json();
+  /* Cached & Debounced External Feeds */
+  async function fetchCachedJson(key, fetcher) {
+    const cached = getSessionStorage(key);
+    if (cached && cached.expiresAt > Date.now() && cached.data) return cached.data;
+    if (pendingJsonRequests.has(key)) return pendingJsonRequests.get(key);
+    const request = fetcher().then(data => {
+      setSessionStorage(key, { expiresAt: Date.now() + CACHE_TTL, data });
+      return data;
+    }).finally(() => pendingJsonRequests.delete(key));
+    pendingJsonRequests.set(key, request);
+    return request;
   }
 
-  async function fetchEarthquakes(lat, lon, radius = 300) {
-    const startTime = new Date(Date.now() - 86400000).toISOString();
-    let url = `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minmagnitude=2.5&limit=10&orderby=time&starttime=${encodeURIComponent(startTime)}`;
-    if (lat && lon) url += `&latitude=${lat}&longitude=${lon}&maxradiuskm=${radius}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Seismic fetch failed');
-    return res.json();
+  function createDebouncedJsonRequest() {
+    let timer = null;
+    let controller = null;
+    let rejectPending = null;
+    return url => new Promise((resolve, reject) => {
+      if (timer) clearTimeout(timer);
+      if (controller) controller.abort();
+      if (rejectPending) {
+        const error = new Error('A newer location request replaced this one.');
+        error.name = 'AbortError';
+        rejectPending(error);
+      }
+
+      const requestController = new AbortController();
+      controller = requestController;
+      rejectPending = reject;
+      timer = setTimeout(async () => {
+        timer = null;
+        try {
+          const response = await fetch(url, { signal: requestController.signal });
+          if (!response.ok) throw new Error('Location lookup failed.');
+          resolve(await response.json());
+        } catch (error) {
+          reject(error);
+        } finally {
+          if (controller === requestController) {
+            controller = null;
+            rejectPending = null;
+          }
+        }
+      }, 400);
+    });
+  }
+
+  const requestNominatim = createDebouncedJsonRequest();
+
+  async function fetchWeather(lat, lon) {
+    const key = `guardedberm:weather:${Number(lat).toFixed(2)},${Number(lon).toFixed(2)}`;
+    return fetchCachedJson(key, async () => {
+      const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,precipitation,rain,wind_speed_10m`);
+      if (!res.ok) throw new Error('Weather fetch failed');
+      return res.json();
+    });
+  }
+
+  async function fetchEarthquakes(lat, lon) {
+    const hasCoords = lat !== null && lat !== undefined && lon !== null && lon !== undefined &&
+      Number.isFinite(Number(lat)) && Number.isFinite(Number(lon));
+    const key = `guardedberm:earthquakes:${hasCoords ? `${Number(lat).toFixed(2)},${Number(lon).toFixed(2)}` : 'global'}`;
+    return fetchCachedJson(key, async () => {
+      const startTime = new Date(Date.now() - 86400000).toISOString();
+      let url = `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minmagnitude=2.5&limit=100&orderby=time&starttime=${encodeURIComponent(startTime)}`;
+      if (hasCoords) url += `&latitude=${lat}&longitude=${lon}&maxradiuskm=300`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Seismic fetch failed');
+      return res.json();
+    });
   }
 
   async function geocodeAddress(address) {
     const coords = address.split(',').map(Number);
-    if (coords.length === 2 && coords.every(n => !isNaN(n)) && coords[0] >= -90 && coords[0] <= 90) {
+    if (coords.length === 2 && coords.every(n => !isNaN(n)) &&
+      coords[0] >= -90 && coords[0] <= 90 && coords[1] >= -180 && coords[1] <= 180) {
       return { lat: coords[0], lon: coords[1], displayName: address };
     }
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address)}`);
-    const data = await res.json();
+    if (coords.length === 2 && coords.every(n => !isNaN(n)) && (coords[0] < -90 || coords[0] > 90 || coords[1] < -180 || coords[1] > 180)) {
+      throw new Error('Invalid coordinates.');
+    }
+    const data = await requestNominatim(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address)}`);
     if (!data[0]) throw new Error('Location not found');
     return { lat: Number(data[0].lat), lon: Number(data[0].lon), displayName: data[0].display_name };
   }
 
   async function reverseGeocode(lat, lon) {
-    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
-    const data = await res.json();
+    const data = await requestNominatim(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
     return data.display_name || 'Unknown Location';
   }
 
+  /* UI Feedback Helpers */
   function showToast(message, type = 'danger') {
     let container = document.getElementById('toast-container');
     if (!container) {
@@ -261,7 +453,8 @@
     }
     const toastEl = document.createElement('div');
     toastEl.className = `toast align-items-center text-bg-${type} border-0`;
-    toastEl.innerHTML = `<div class="d-flex"><div class="toast-body">${escapeHtml(message)}</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>`;
+    toastEl.innerHTML = '<div class="d-flex"><div class="toast-body"></div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>';
+    toastEl.querySelector('.toast-body').textContent = String(message);
     container.appendChild(toastEl);
     new bootstrap.Toast(toastEl, { delay: 4000 }).show();
     toastEl.addEventListener('hidden.bs.toast', () => toastEl.remove());
@@ -280,12 +473,16 @@
   }
 
   window.GuardedBerm = {
-    init, login, register, getUser, updateProfile,
-    getCoords, saveCoords,
-    getReports, refreshReports, createReport, upvoteReport, deleteReport,
+    init, login, register, getUser, updateProfile, changePassword,
+    getCoords, saveCoords, getPreferences, savePreferences,
+    getReports, refreshReports, createReport, upvoteReport, deleteReport, getOwnerId,
     getAlerts, refreshAlerts, addAlert, dismissAlert,
     haversineDistance, calculateRiskScore, escapeHtml,
     fetchWeather, fetchEarthquakes, geocodeAddress, reverseGeocode,
-    showToast, setLoading
+    showToast, setLoading,
+    getJson: getStorage, setJson: setStorage, getValue, setValue: setStorageValue, removeValue,
+    getSessionJson: getSessionStorage, setSessionJson: setSessionStorage,
+    setText, setValueForElement: setValue, setHtml,
+    setChecked, setSource, setClassName, toggleClass
   };
 })();

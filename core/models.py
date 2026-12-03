@@ -8,6 +8,11 @@ class UserProfile(models.Model):
     full_name = models.CharField(max_length=150, blank=True)
     home_lat = models.FloatField(default=33.7833)
     home_lon = models.FloatField(default=72.7167)
+    geofence_radius = models.PositiveIntegerField(default=5)
+    travel_mode = models.CharField(max_length=30, default='Car')
+    secondary_name = models.CharField(max_length=150, blank=True)
+    secondary_lat = models.FloatField(blank=True, null=True)
+    secondary_lon = models.FloatField(blank=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
@@ -21,6 +26,12 @@ class HazardReport(models.Model):
         ('Fallen Tree', 'Fallen Tree'),
         ('Road Blockage', 'Road Blockage'),
     ]
+    SEVERITY_CHOICES = [
+        ('Low', 'Low'),
+        ('Moderate', 'Moderate'),
+        ('High', 'High'),
+        ('Critical', 'Critical'),
+    ]
     STATUS_CHOICES = [
         ('Unverified', 'Unverified'),
         ('Under Review', 'Under Review'),
@@ -30,6 +41,10 @@ class HazardReport(models.Model):
 
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='reports')
     category = models.CharField(max_length=50, choices=CATEGORY_CHOICES)
+    severity = models.CharField(max_length=20, choices=SEVERITY_CHOICES, default='Moderate')
+    road_status = models.CharField(max_length=60, default='Passable with Caution')
+    impact_tags = models.JSONField(default=list, blank=True)
+    location_name = models.CharField(max_length=255, blank=True)
     description = models.TextField()
     lat = models.FloatField()
     lon = models.FloatField()
@@ -51,7 +66,7 @@ class HazardReport(models.Model):
         return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
     def __str__(self):
-        return f"#{self.id} {self.category} ({self.status})"
+        return f"#{self.id} {self.category} ({self.severity} - {self.status})"
 
 
 class ReportUpvote(models.Model):
@@ -69,14 +84,18 @@ class ReportUpvote(models.Model):
 class Alert(models.Model):
     SEVERITY_CHOICES = [
         ('moderate', 'Moderate'),
+        ('high', 'High'),
         ('critical', 'Critical'),
     ]
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='alerts')
     alert_key = models.CharField(max_length=120, blank=True)
+    category = models.CharField(max_length=40, default='community')
     title = models.CharField(max_length=120)
     message = models.TextField()
     severity = models.CharField(max_length=20, choices=SEVERITY_CHOICES, default='moderate')
+    lat = models.FloatField(blank=True, null=True)
+    lon = models.FloatField(blank=True, null=True)
     dismissed = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 

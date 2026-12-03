@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard | GuardedBerm</title>
+  <link rel="icon" href="/static/logo.png" type="image/png">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="/static/style.css">
@@ -13,19 +14,19 @@
 <body>
   <nav class="navbar navbar-expand-lg navbar-dark navbar-custom px-3 px-lg-4 py-3">
     <a class="navbar-brand fw-bold d-flex align-items-center gap-2" href="/dashboard/">
-      <img src="/static/image_1.png" width="32" height="32" alt="">Guarded<span>Berm</span>
+      <img src="/static/logo.png" width="32" height="32" alt="">Guarded<span>Berm</span>
     </a>
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"><span
         class="navbar-toggler-icon"></span></button>
     <div class="collapse navbar-collapse" id="mainNav">
-      <ul class="navbar-nav ms-auto gap-lg-2 align-items-lg-center">
+      <ul class="navbar-nav ms-auto gap-lg-2">
         <li><a class="nav-link active" href="/dashboard/">Dashboard</a></li>
         <li><a class="nav-link" href="/saferoute/">Safe Route</a></li>
         <li><a class="nav-link" href="/report/">Report Hazard</a></li>
         <li><a class="nav-link" href="/feed/">Hazard Feed</a></li>
         <li><a class="nav-link" href="/alerts/">Alerts</a></li>
         <li><a class="nav-link" href="/profile/">Profile</a></li>
-        <li><a class="nav-link logout-btn" href="#">Sign Out</a></li>
+        <li class="ms-lg-2"><button class="btn btn-sm btn-outline-navy logout-btn" type="button">Logout</button></li>
       </ul>
     </div>
   </nav>
@@ -83,7 +84,6 @@
           <input id="location-search" class="form-control form-control-sm flex-grow-1" style="max-width: 24rem"
             placeholder="Search a city or area">
           <button id="location-search-button" class="btn btn-accent btn-sm" type="button">Search</button>
-          <button id="dashboard-gps" class="btn btn-outline-navy btn-sm" type="button">Use My GPS</button>
           <span class="badge text-bg-light border">Click map to inspect</span>
         </div>
         <div id="map-location-status" class="small text-muted mb-2">Selected coordinates: 33.7833, 72.7167</div>
@@ -97,7 +97,16 @@
             <h2 class="h5 fw-bold mb-0">Community reports</h2>
             <a class="small text-accent text-decoration-none" href="/feed/">View all</a>
           </div>
+          <label class="form-label small fw-semibold mb-2" for="recent-severity-filter">Filter by severity</label>
+          <select id="recent-severity-filter" class="form-select form-select-sm mb-2">
+            <option value="">All severity levels</option>
+            <option>Critical</option>
+            <option>High</option>
+            <option>Moderate</option>
+            <option>Low</option>
+          </select>
           <div id="recent-reports" class="list-group list-group-flush"></div>
+          <a class="btn btn-accent w-100 mt-3" href="/report/">Report New Hazard</a>
         </div>
       </aside>
     </div>
@@ -110,22 +119,42 @@
   <script>
     (async function () {
       await GuardedBerm.init();
-      const initialCoords = GuardedBerm.getCoords();
-      const esc = GuardedBerm.escapeHtml;
-
-      const map = await MapKit.getMap('map', { center: [initialCoords.lat, initialCoords.lon] });
+      const home = GuardedBerm.getCoords();
+      const map = await MapKit.getMap('map', { center: [home.lat, home.lon] });
       if (!map) { console.error('Map failed'); return; }
 
       const hazardLayer = L.layerGroup().addTo(map);
       const seismicLayer = L.layerGroup().addTo(map);
       const weatherLayer = L.layerGroup();
-      let selectedPin = L.marker([initialCoords.lat, initialCoords.lon], { draggable: true }).addTo(map);
+      let selectedPin = L.marker([home.lat, home.lon], { draggable: true }).addTo(map);
       let currentRequest = 0;
 
       L.control.layers(
         { 'Street map': map._baseLayer },
         { 'Hazards': hazardLayer, 'Seismic': seismicLayer, 'Weather': weatherLayer }
       ).addTo(map);
+
+      function renderRecentReports(lat, lng) {
+        const severityFilter = document.getElementById('recent-severity-filter').value;
+        const nearbyReports = GuardedBerm.getReports().filter(r => GuardedBerm.haversineDistance(lat, lng, r.lat, r.lon) <= 5);
+        const reports = nearbyReports.filter(r => !severityFilter || (r.severity || 'Moderate') === severityFilter);
+        GuardedBerm.setText('hazard-count', `${nearbyReports.filter(r => r.status === 'Verified').length} Active`);
+        if (reports.length === 0) {
+          GuardedBerm.setHtml('recent-reports', '<div class="text-muted py-4 text-center">No reports match this filter near the selected location.</div>');
+          return nearbyReports;
+        }
+        GuardedBerm.setHtml('recent-reports', reports.slice(0, 5).map(r => `
+          <div class="list-group-item px-0 py-3">
+            <div class="d-flex justify-content-between">
+              <span class="badge ${r.status === 'Verified' ? 'badge-verified' : 'badge-unverified'}">${GuardedBerm.escapeHtml(r.category.toUpperCase())}</span>
+              <small class="text-muted">${GuardedBerm.haversineDistance(lat, lng, r.lat, r.lon).toFixed(1)} km</small>
+            </div>
+            <strong class="d-block mt-2">${GuardedBerm.escapeHtml(r.severity || 'Moderate')} · ${GuardedBerm.escapeHtml(r.status)}</strong>
+            <small class="text-muted">${GuardedBerm.escapeHtml(r.description)}</small>
+          </div>
+        `).join(''));
+        return nearbyReports;
+      }
 
       async function updateDashboard(lat, lng) {
         const reqId = ++currentRequest;
@@ -135,71 +164,54 @@
 
         GuardedBerm.reverseGeocode(lat, lng).then(name => {
           if (reqId !== currentRequest) return;
-          document.getElementById('selected-area').textContent = `Selected area: ${name}`;
-          document.getElementById('map-location-status').textContent = `Lat: ${lat.toFixed(5)}, Lng: ${lng.toFixed(5)} · ${name}`;
-          selectedPin.bindPopup(`<strong>${esc(name)}</strong>`).openPopup();
-        }).catch(() => {
-          if (reqId !== currentRequest) return;
-          document.getElementById('selected-area').textContent = `Selected area: ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-          document.getElementById('map-location-status').textContent = `Lat: ${lat.toFixed(5)}, Lng: ${lng.toFixed(5)}`;
+          GuardedBerm.setText('selected-area', `Selected area: ${name}`);
+          GuardedBerm.setText('map-location-status', `Lat: ${lat.toFixed(5)}, Lng: ${lng.toFixed(5)} · ${name}`);
+          selectedPin.bindPopup(`<strong>${GuardedBerm.escapeHtml(name)}</strong>`).openPopup();
+        }).catch(error => {
+          if (error.name !== 'AbortError') console.error('Reverse geocoding failed.', error);
         });
 
-        const reports = GuardedBerm.getReports().filter(r => GuardedBerm.haversineDistance(lat, lng, r.lat, r.lon) <= 5);
-        document.getElementById('hazard-count').textContent = `${reports.filter(r => r.status === 'Verified').length} Active`;
-
-        const feed = document.getElementById('recent-reports');
-        if (reports.length === 0) {
-          feed.innerHTML = '<div class="text-muted py-4 text-center">No reports near this location.</div>';
-        } else {
-          feed.innerHTML = reports.slice(0, 5).map(r => `
-            <div class="list-group-item px-0 py-3">
-              <div class="d-flex justify-content-between">
-                <span class="badge ${r.status === 'Verified' ? 'badge-risk-critical' : 'badge-risk-moderate'}">${esc(r.category.toUpperCase())}</span>
-                <small class="text-muted">${GuardedBerm.haversineDistance(lat, lng, r.lat, r.lon).toFixed(1)} km</small>
-              </div>
-              <strong class="d-block mt-2">${esc(r.status)}</strong>
-              <small class="text-muted">${esc(r.description)}</small>
-            </div>
-          `).join('');
-        }
+        const reports = renderRecentReports(lat, lng);
 
         hazardLayer.clearLayers();
         reports.forEach(r => L.circleMarker([r.lat, r.lon], {
           color: r.status === 'Verified' ? '#C62828' : '#D99A00', radius: 7
-        }).bindPopup(`<strong>${esc(r.category)}</strong><br>${esc(r.description)}`).addTo(hazardLayer));
+        }).bindPopup(GuardedBerm.escapeHtml(r.category)).addTo(hazardLayer));
 
         let precip = 0, quakes = [];
         try {
           const wData = await GuardedBerm.fetchWeather(lat, lng);
           if (reqId !== currentRequest) return;
           precip = wData.current.precipitation || 0;
-          document.getElementById('weather-value').textContent = `${wData.current.temperature_2m}°C`;
-          document.getElementById('weather-details').textContent = `Rain: ${precip} mm/h`;
+          GuardedBerm.setText('weather-value', `${wData.current.temperature_2m}°C`);
+          GuardedBerm.setText('weather-details', `Rain: ${precip} mm/h`);
           weatherLayer.clearLayers();
           if (precip > 0) L.circle([lat, lng], { color: '#5E9B9A', radius: precip * 1000 }).addTo(weatherLayer);
-        } catch (e) { document.getElementById('weather-value').textContent = 'Error'; }
+        } catch (e) { GuardedBerm.setText('weather-value', 'Error'); }
 
         try {
           const qData = await GuardedBerm.fetchEarthquakes(lat, lng);
           if (reqId !== currentRequest) return;
-          quakes = qData.features || [];
+          quakes = (qData.features || []).slice(0, 10);
           const topQuake = quakes[0];
-          document.getElementById('seismic-value').textContent = topQuake ? `M ${topQuake.properties.mag.toFixed(1)}` : 'None';
-          document.getElementById('seismic-location').textContent = topQuake ? topQuake.properties.place : 'No recent activity';
+          GuardedBerm.setText('seismic-value', topQuake ? `M ${topQuake.properties.mag.toFixed(1)}` : 'None');
+          GuardedBerm.setText('seismic-location', topQuake ? topQuake.properties.place : 'No recent activity');
           seismicLayer.clearLayers();
           quakes.forEach(q => {
             const [qLon, qLat] = q.geometry.coordinates;
             L.circleMarker([qLat, qLon], { color: '#C62828', radius: q.properties.mag * 2 }).bindPopup(`M ${q.properties.mag}`).addTo(seismicLayer);
           });
-        } catch (e) { document.getElementById('seismic-value').textContent = 'Error'; }
+        } catch (e) { GuardedBerm.setText('seismic-value', 'Error'); }
 
         if (reqId !== currentRequest) return;
 
         const score = GuardedBerm.calculateRiskScore(lat, lng, precip, quakes);
-        document.getElementById('risk-value').textContent = `${Math.round(score)} / 100`;
+        GuardedBerm.setText('risk-value', `${Math.round(score)} / 100`);
         const badge = document.getElementById('risk-badge');
-        badge.textContent = score >= 70 ? 'HIGH RISK' : score >= 40 ? 'MODERATE RISK' : 'LOW RISK';
-        badge.className = `badge mt-2 ${score >= 70 ? 'badge-risk-high' : score >= 40 ? 'badge-risk-moderate' : 'badge-risk-low'}`;
+        if (badge) {
+          badge.textContent = score >= 70 ? 'HIGH RISK' : score >= 40 ? 'MODERATE RISK' : 'LOW RISK';
+          badge.className = `badge mt-2 ${score >= 70 ? 'badge-risk-high' : score >= 40 ? 'badge-risk-moderate' : 'badge-risk-low'}`;
+        }
       }
 
       map.on('click', e => updateDashboard(e.latlng.lat, e.latlng.lng));
@@ -214,16 +226,18 @@
         try {
           const res = await GuardedBerm.geocodeAddress(query);
           updateDashboard(res.lat, res.lon);
-        } catch (e) { GuardedBerm.showToast('Location not found.', 'danger'); }
+        } catch (e) { if (e.name !== 'AbortError') GuardedBerm.showToast('Location not found.', 'danger'); }
       });
 
-      ['dashboard-gps', 'live-location'].forEach(id => {
-        document.getElementById(id).addEventListener('click', () => {
-          navigator.geolocation.getCurrentPosition(
-            pos => updateDashboard(pos.coords.latitude, pos.coords.longitude),
-            () => GuardedBerm.showToast('Unable to access GPS.', 'danger')
-          );
-        });
+      document.getElementById('live-location').addEventListener('click', () => {
+        navigator.geolocation.getCurrentPosition(
+          pos => updateDashboard(pos.coords.latitude, pos.coords.longitude),
+          () => GuardedBerm.showToast('Unable to access GPS.', 'danger')
+        );
+      });
+      document.getElementById('recent-severity-filter').addEventListener('change', () => {
+        const selected = selectedPin.getLatLng();
+        renderRecentReports(selected.lat, selected.lng);
       });
 
       document.getElementById('weather-layer-toggle').addEventListener('change', e => {
@@ -236,7 +250,12 @@
         updateDashboard(c.lat, c.lon);
       });
 
-      updateDashboard(initialCoords.lat, initialCoords.lon);
+      const params = new URLSearchParams(window.location.search);
+      const queryLat = Number(params.get('lat'));
+      const queryLon = Number(params.get('lon'));
+      const hasQueryCoords = params.has('lat') && params.has('lon') &&
+        Number.isFinite(queryLat) && Number.isFinite(queryLon) && Math.abs(queryLat) <= 90 && Math.abs(queryLon) <= 180;
+      updateDashboard(hasQueryCoords ? queryLat : home.lat, hasQueryCoords ? queryLon : home.lon);
     })();
   </script>
 </body>

@@ -17,10 +17,12 @@ urlpatterns = [
     path('api/auth/register/', views.api_register, name='api_register'),
     path('api/auth/logout/', views.api_logout, name='api_logout'),
 
-    # App State & Profile APIs
+    # App State, Profile & Preferences APIs
     path('api/init/', views.api_init, name='api_init'),
     path('api/profile/', views.api_update_profile, name='api_update_profile'),
+    path('api/profile/password/', views.api_change_password, name='api_change_password'),
     path('api/coords/', views.api_save_coords, name='api_save_coords'),
+    path('api/preferences/', views.api_save_preferences, name='api_save_preferences'),
 
     # Reports & Alerts APIs
     path('api/reports/', views.api_reports, name='api_reports'),

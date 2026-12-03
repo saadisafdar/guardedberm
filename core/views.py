@@ -1,6 +1,6 @@
 import json
 from django.shortcuts import render, redirect, get_object_or_404
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
@@ -27,6 +27,10 @@ def _serialize_report(report, user):
     return {
         'id': str(report.id),
         'category': report.category,
+        'severity': report.severity,
+        'roadStatus': report.road_status,
+        'impactTags': report.impact_tags or [],
+        'locationName': report.location_name,
         'description': report.description,
         'lat': report.lat,
         'lon': report.lon,
@@ -44,9 +48,12 @@ def _serialize_alert(alert):
     return {
         'id': alert.alert_key or str(alert.id),
         'dbId': alert.id,
+        'category': alert.category,
         'severity': alert.severity,
         'title': alert.title,
         'message': alert.message,
+        'lat': alert.lat,
+        'lon': alert.lon,
         'dismissed': alert.dismissed,
         'createdAt': alert.created_at.isoformat(),
     }
@@ -145,7 +152,7 @@ def api_logout(request):
     return JsonResponse({'ok': True})
 
 
-# ---------------- STATE & PROFILE APIs ---------------- #
+# ---------------- STATE, PROFILE & PREFERENCES APIs ---------------- #
 
 @login_required
 def api_init(request):
@@ -154,7 +161,15 @@ def api_init(request):
         defaults={'full_name': request.user.first_name}
     )
     reports = [_serialize_report(r, request.user) for r in HazardReport.objects.select_related('owner', 'owner__profile').all()]
-    alerts = [_serialize_alert(a) for a in Alert.objects.filter(user=request.user, dismissed=False)]
+    alerts = [_serialize_alert(a) for a in Alert.objects.filter(user=request.user)]
+
+    secondary = None
+    if profile.secondary_lat is not None and profile.secondary_lon is not None:
+        secondary = {
+            'name': profile.secondary_name or 'Saved location',
+            'lat': profile.secondary_lat,
+            'lon': profile.secondary_lon,
+        }
 
     return JsonResponse({
         'user': {
@@ -165,6 +180,11 @@ def api_init(request):
         'coords': {
             'lat': profile.home_lat,
             'lon': profile.home_lon,
+        },
+        'preferences': {
+            'geofenceRadius': profile.geofence_radius,
+            'travelMode': profile.travel_mode,
+            'secondaryLocation': secondary,
         },
         'reports': reports,
         'alerts': alerts,
@@ -197,6 +217,27 @@ def api_update_profile(request):
 
 @login_required
 @require_POST
+def api_change_password(request):
+    data = _parse_json(request)
+    current = data.get('currentPassword', '')
+    new_pass = data.get('newPassword', '')
+    confirm = data.get('confirmPassword', '')
+
+    if len(new_pass) < 6:
+        return JsonResponse({'error': 'New password must be at least 6 characters.'}, status=400)
+    if new_pass != confirm:
+        return JsonResponse({'error': 'New password and confirmation do not match.'}, status=400)
+    if not request.user.check_password(current):
+        return JsonResponse({'error': 'Current password is incorrect.'}, status=400)
+
+    request.user.set_password(new_pass)
+    request.user.save()
+    update_session_auth_hash(request, request.user)
+    return JsonResponse({'ok': True})
+
+
+@login_required
+@require_POST
 def api_save_coords(request):
     data = _parse_json(request)
     try:
@@ -215,6 +256,39 @@ def api_save_coords(request):
     return JsonResponse({'coords': {'lat': lat, 'lon': lon}})
 
 
+@login_required
+@require_POST
+def api_save_preferences(request):
+    data = _parse_json(request)
+    profile, _ = UserProfile.objects.get_or_create(user=request.user)
+
+    if 'geofenceRadius' in data:
+        try:
+            radius = int(data['geofenceRadius'])
+            profile.geofence_radius = max(1, min(25, radius))
+        except (TypeError, ValueError):
+            pass
+
+    if 'travelMode' in data and data['travelMode'] in ('Car', 'Motorcycle', 'Pedestrian'):
+        profile.travel_mode = data['travelMode']
+
+    if 'secondaryLocation' in data and data['secondaryLocation']:
+        sec = data['secondaryLocation']
+        try:
+            s_lat = float(sec.get('lat'))
+            s_lon = float(sec.get('lon'))
+            if not (-90 <= s_lat <= 90 and -180 <= s_lon <= 180):
+                raise ValueError()
+            profile.secondary_name = str(sec.get('name', 'Saved location')).strip() or 'Saved location'
+            profile.secondary_lat = s_lat
+            profile.secondary_lon = s_lon
+        except (TypeError, ValueError):
+            return JsonResponse({'error': 'Invalid secondary location coordinates.'}, status=400)
+
+    profile.save()
+    return JsonResponse({'ok': True})
+
+
 # ---------------- REPORTS APIs ---------------- #
 
 @login_required
@@ -226,16 +300,27 @@ def api_reports(request):
     if request.method == 'POST':
         if request.content_type and 'multipart/form-data' in request.content_type:
             category = request.POST.get('category', '').strip()
+            severity = request.POST.get('severity', 'Moderate').strip()
+            road_status = request.POST.get('roadStatus', 'Passable with Caution').strip()
+            location_name = request.POST.get('locationName', '').strip()
             description = request.POST.get('description', '').strip()
             lat_raw = request.POST.get('lat')
             lon_raw = request.POST.get('lon')
             photo = request.FILES.get('photo')
+            try:
+                impact_tags = json.loads(request.POST.get('impactTags', '[]'))
+            except Exception:
+                impact_tags = []
         else:
             data = _parse_json(request)
             category = data.get('category', '').strip()
+            severity = data.get('severity', 'Moderate').strip()
+            road_status = data.get('roadStatus', 'Passable with Caution').strip()
+            location_name = data.get('locationName', '').strip()
             description = data.get('description', '').strip()
             lat_raw = data.get('lat')
             lon_raw = data.get('lon')
+            impact_tags = data.get('impactTags', [])
             photo = None
 
         try:
@@ -250,6 +335,10 @@ def api_reports(request):
         report = HazardReport.objects.create(
             owner=request.user,
             category=category,
+            severity=severity if severity in ('Low', 'Moderate', 'High', 'Critical') else 'Moderate',
+            road_status=road_status or 'Passable with Caution',
+            impact_tags=impact_tags if isinstance(impact_tags, list) else [],
+            location_name=location_name,
             description=description,
             lat=lat,
             lon=lon,
@@ -289,15 +378,18 @@ def api_delete_report(request, report_id):
 @login_required
 def api_alerts(request):
     if request.method == 'GET':
-        alerts = [_serialize_alert(a) for a in Alert.objects.filter(user=request.user, dismissed=False)]
+        alerts = [_serialize_alert(a) for a in Alert.objects.filter(user=request.user)]
         return JsonResponse({'alerts': alerts})
 
     if request.method == 'POST':
         data = _parse_json(request)
         alert_key = str(data.get('id', '')).strip()
+        category = str(data.get('category', 'community')).strip()
         title = data.get('title', '').strip()
         message = data.get('message', '').strip()
-        severity = data.get('severity', 'moderate').strip()
+        severity = data.get('severity', 'moderate').strip().lower()
+        lat = data.get('lat')
+        lon = data.get('lon')
 
         if alert_key and Alert.objects.filter(user=request.user, alert_key=alert_key).exists():
             existing = Alert.objects.get(user=request.user, alert_key=alert_key)
@@ -306,9 +398,12 @@ def api_alerts(request):
         alert = Alert.objects.create(
             user=request.user,
             alert_key=alert_key,
+            category=category or 'community',
             title=title,
             message=message,
-            severity=severity if severity in ('moderate', 'critical') else 'moderate',
+            severity=severity if severity in ('moderate', 'high', 'critical') else 'moderate',
+            lat=float(lat) if lat is not None else None,
+            lon=float(lon) if lon is not None else None,
         )
         return JsonResponse({'alert': _serialize_alert(alert)}, status=201)
 
